@@ -31,8 +31,8 @@ PerformerType=Individual, a known EP should have AlbumType=ExtendedPlay).
 | `bf 00` | Rovi performer ID | Captured RPC calls | YES |
 | `7a 00` | AllMusic artist (MN*) | Captured RPC calls | YES |
 | `79 00` | AllMusic work (MW*) | Captured RPC calls | YES |
-| `a7 00` | Tidal | Schema field names + pattern | NO — never seen in capture |
-| `c9 00` | Qobuz | Schema field names + pattern | NO — never seen in capture |
+| `a7 00` | Tidal | Research log: `tidal.com/browse/artist/5707472` | YES |
+| `c9 00` | Qobuz | Research log: `qobuz.com/interpreter/.../1221675` | YES |
 | `cb 00` | KKBox | Guessed from adjacent byte range | NO — pure guess |
 | `ae 01` | Broker GUID | Captured data | YES |
 | `5e 01` | Roon entity | Captured data | YES |
