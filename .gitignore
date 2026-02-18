@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+
+# Capture files (contain account-specific data)
+*.pcapng
+*.pcap
+*.bin
+unknown_protocol.log
+
+# One-off analysis/research scripts (contain hardcoded local IPs)
+analyze_*.py
+decode_*.py
+investigate_live.py
+parse_type_schema.py
+musicbrainz.py
