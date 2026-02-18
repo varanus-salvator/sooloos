@@ -19,7 +19,13 @@ from .deserializer import (
     LocalizedDescriptionContainer,
     parse_localized_description_container,
 )
-from .proactive_decoder import decode_proactive_content, DecodedObject
+from .proactive_decoder import (
+    decode_proactive_content,
+    DecodedObject,
+    PERFORMER_LITE_TYPE_ID,
+    ALBUM_LITE_TYPE_ID,
+    TRACK_LITE_TYPE_ID,
+)
 from .serializer import (
     build_biography_call,
     build_biography_call_allmusic,
@@ -32,33 +38,35 @@ from .varint import encode_be, encode_le
 
 log = logging.getLogger(__name__)
 
-# Schema type references
-SCHEMA_REF_GET_LOCALIZED_ENTITY_TEXT = 7173
-SCHEMA_REF_GET_PERFORMER_LITE = 15236
-SCHEMA_REF_NOTIFY_LONG_NAV = 2181
+# Schema type references for RPC methods
+SCHEMA_REF_GET_LOCALIZED_ENTITY_TEXT = 7173  # Biography, review, description
+SCHEMA_REF_GET_PERFORMER_LITE = 15236        # Fetch PerformerLite by ID
+SCHEMA_REF_NOTIFY_LONG_NAV = 2181            # Navigation telemetry
 
 # OneBox schema refs (performer page)
-ONEBOX_TOP_TRACKS = 1156
-ONEBOX_RECOMMENDED_ALBUMS = 15875
-ONEBOX_SIMILAR_PERFORMERS = 15235
-ONEBOX_NEW_RELEASES = 15747
-ONEBOX_NOTABLE_BAND_MEMBERS = 900
-ONEBOX_FEATURED_COLLABORATION = 772
-ONEBOX_COMPOSER_WORKS_BY_FORM = 260
-ONEBOX_HEYDAY_ALBUMS = 5893
-ONEBOX_FEATURED_COVERED_PERFORMER = 644
-ONEBOX_SIMILAR_COMPOSERS = 15363
-ONEBOX_COMPOSER_TOP_CONDUCTORS = 16131
-ONEBOX_COMPOSER_TOP_PERFORMERS = 16003
-ONEBOX_ALSO_FROM = 516
+# These map to sections of Roon's performer detail page and return
+# PartialList<T> responses with Lite entity objects.
+ONEBOX_TOP_TRACKS = 1156                   # → PartialList<TrackLite>
+ONEBOX_RECOMMENDED_ALBUMS = 15875          # → PartialList<AlbumLite>
+ONEBOX_SIMILAR_PERFORMERS = 15235          # → PartialList<PerformerLite>
+ONEBOX_NEW_RELEASES = 15747                # → PartialList<AlbumLite>
+ONEBOX_NOTABLE_BAND_MEMBERS = 900          # → PartialList<PerformerLite>  (Performer.Members)
+ONEBOX_FEATURED_COLLABORATION = 772        # → PartialList<PerformerLite>  (Performer.CollaboratorWith)
+ONEBOX_COMPOSER_WORKS_BY_FORM = 260        # → Compositions grouped by Form
+ONEBOX_HEYDAY_ALBUMS = 5893                # → PartialList<AlbumLite>  (localized)
+ONEBOX_FEATURED_COVERED_PERFORMER = 644    # → PartialList<PerformerLite>
+ONEBOX_SIMILAR_COMPOSERS = 15363           # → PartialList<PerformerLite>  (Performer.ComposerSimilarTo)
+ONEBOX_COMPOSER_TOP_CONDUCTORS = 16131     # → PartialList<PerformerLite>  (Credit: Conductor)
+ONEBOX_COMPOSER_TOP_PERFORMERS = 16003     # → PartialList<PerformerLite>  (Credit: Performer)
+ONEBOX_ALSO_FROM = 516                     # → PartialList<AlbumLite>  (localized)
 
 # OneBox schema refs (album page)
-ONEBOX_ALBUM_NEW_RELEASES = 1796
-ONEBOX_ALBUM_MORE_FROM_ARTIST = 1540
-ONEBOX_ALBUM_MORE_FROM_COLLABORATORS = 1924
-ONEBOX_SIMILAR_ALBUMS = 1284
-ONEBOX_ALBUM_SIMILAR_PERFORMERS = 15619
-ONEBOX_MORE_FROM_GENRE = 2052
+ONEBOX_ALBUM_NEW_RELEASES = 1796           # → PartialList<AlbumLite>
+ONEBOX_ALBUM_MORE_FROM_ARTIST = 1540       # → PartialList<AlbumLite>
+ONEBOX_ALBUM_MORE_FROM_COLLABORATORS = 1924  # → PartialList<AlbumLite>
+ONEBOX_SIMILAR_ALBUMS = 1284               # → PartialList<AlbumLite>
+ONEBOX_ALBUM_SIMILAR_PERFORMERS = 15619    # → PartialList<PerformerLite>
+ONEBOX_MORE_FROM_GENRE = 2052              # → PartialList<AlbumLite>
 
 # Standard performer page OneBox methods (2-arg: slot_ref + nav_sooid)
 _PERFORMER_ONEBOX_STANDARD = [
@@ -98,10 +106,10 @@ class ProactiveTracker:
     objects: list[DecodedObject] = field(default_factory=list)
     count: int = 0
 
-    # Type IDs for library objects
-    TYPE_PERFORMER_LITE = 10499
-    TYPE_ALBUM_LITE = 8963
-    TYPE_TRACK_LITE = 9987
+    # Type IDs for library objects (from proactive_decoder constants)
+    TYPE_PERFORMER_LITE = PERFORMER_LITE_TYPE_ID
+    TYPE_ALBUM_LITE = ALBUM_LITE_TYPE_ID
+    TYPE_TRACK_LITE = TRACK_LITE_TYPE_ID
 
     def on_proactive(self, msg_type: int, content: bytes) -> None:
         """Process a proactive message (0x05 or 0x03)."""
@@ -123,36 +131,31 @@ class ProactiveTracker:
                           self.TYPE_TRACK_LITE: 'TrackLite'}.get(obj.type_id),
                          obj.slot_ref, names)
 
-            # Track performer names from PerformerLite objects
+            # Track performer names from PerformerLite.Name
             if obj.type_id == self.TYPE_PERFORMER_LITE:
-                for f in obj.fields:
-                    if isinstance(f.value, str) and len(f.value) > 1 and f.tag <= 5:
-                        name = f.value.strip()
-                        if name:
-                            self.slot_to_name[obj.slot_ref] = name
-                            self.name_to_slot[name.lower()] = obj.slot_ref
-                            log.info("Tracked performer: %r → slot %d",
-                                     name, obj.slot_ref)
-                        break
+                name = obj.get("Name")
+                if isinstance(name, str) and name.strip():
+                    name = name.strip()
+                    self.slot_to_name[obj.slot_ref] = name
+                    self.name_to_slot[name.lower()] = obj.slot_ref
+                    log.info("Tracked performer: %r → slot %d",
+                             name, obj.slot_ref)
 
-            # Track track titles from TrackLite objects
+            # Track track titles from TrackLite.Title
             elif obj.type_id == self.TYPE_TRACK_LITE:
-                for f in obj.fields:
-                    if isinstance(f.value, str) and len(f.value) > 1 and f.tag <= 5:
-                        title = f.value.strip()
-                        if title:
-                            self.track_slot_to_name[obj.slot_ref] = title
-                            self.track_to_slot[title.lower()] = obj.slot_ref
-                            log.info("Tracked track: %r → slot %d",
-                                     title, obj.slot_ref)
-                        break
+                title = obj.get("Title")
+                if isinstance(title, str) and title.strip():
+                    title = title.strip()
+                    self.track_slot_to_name[obj.slot_ref] = title
+                    self.track_to_slot[title.lower()] = obj.slot_ref
+                    log.info("Tracked track: %r → slot %d",
+                             title, obj.slot_ref)
 
-            # Also extract performer names from AlbumLite PerformedBy
+            # Track album artist from AlbumLite.PerformedBy (or Title)
             elif obj.type_id == self.TYPE_ALBUM_LITE:
-                for f in obj.fields:
-                    if isinstance(f.value, str) and f.tag <= 25:
-                        self.slot_to_name[obj.slot_ref] = f.value
-                        break
+                display = obj.get("PerformedBy") or obj.get("Title")
+                if isinstance(display, str) and display.strip():
+                    self.slot_to_name[obj.slot_ref] = display.strip()
         except Exception as e:
             log.debug("Proactive decode error: %s (content[:20]=%s)",
                       e, content[:20].hex())
@@ -236,11 +239,13 @@ class SooloosBroker:
 
     SCHEMA_REF_GET_PERSISTENT_PERFORMER_ID = 13828
 
-    # Sooid type prefixes for external IDs
+    # Sooid type prefixes for external IDs (per Roon metadata model)
     SOOID_ROVI = b"\xbf\x00"       # Rovi performer ID (digits)
-    SOOID_ALLMUSIC = b"\x7a\x00"   # AllMusic MN-code
-    SOOID_TIDAL = b"\xa7\x00"      # Tidal artist ID
-    SOOID_QOBUZ = b"\xc9\x00"      # Qobuz artist ID
+    SOOID_ALLMUSIC = b"\x7a\x00"   # AllMusic artist MN-code
+    SOOID_ALLMUSIC_WORK = b"\x79\x00"  # AllMusic work MW-code
+    SOOID_TIDAL = b"\xa7\x00"      # Tidal artist/album/track ID
+    SOOID_QOBUZ = b"\xc9\x00"      # Qobuz artist/album/track ID
+    SOOID_KKBOX = b"\xcb\x00"      # KKBox artist/album/track ID
 
     async def get_performer_external_ids(
         self, slot_ref: int, *, timeout: float = 10.0
@@ -291,6 +296,7 @@ class SooloosBroker:
             (self.SOOID_ALLMUSIC, "allmusic"),
             (self.SOOID_TIDAL, "tidal"),
             (self.SOOID_QOBUZ, "qobuz"),
+            (self.SOOID_KKBOX, "kkbox"),
         ]:
             idx = data.find(prefix)
             if idx >= 0:

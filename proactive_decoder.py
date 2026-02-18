@@ -105,6 +105,45 @@ LIST_TAG = 0x0e
 GUID_TAG = 0x03
 DATETIME_TAG = 0x08
 
+# ---------------------------------------------------------------------------
+# Enum definitions derived from Roon's public metadata model documentation.
+# Enum fields are serialized as BE varint (tag 0x09). The numeric values are
+# zero-indexed .NET enum ordinals — ordering from the public docs.
+# ---------------------------------------------------------------------------
+
+# Album.Type — "Main, Single, Other, Unknown, Extended Play, Soundtrack"
+ALBUM_TYPE = {
+    0: "Main",
+    1: "Single",
+    2: "Other",
+    3: "Unknown",
+    4: "ExtendedPlay",
+    5: "Soundtrack",
+}
+
+# Performer.Type — "Individual or Group"
+PERFORMER_TYPE = {
+    0: "Individual",
+    1: "Group",
+}
+
+# Credit.Type — six categories that drive all credit display/merge logic
+CREDIT_CATEGORY = {
+    0: "MainPerformer",
+    1: "Performer",
+    2: "Ensemble",
+    3: "Composer",
+    4: "Conductor",
+    5: "Production",
+}
+
+# Enum type name → value lookup (used by decode_object_fields)
+_ENUM_DEFS: dict[str, dict[int, str]] = {
+    "Sooloos.Broker.Api.AlbumType": ALBUM_TYPE,
+    "Sooloos.Broker.Api.PerformerType": PERFORMER_TYPE,
+    "Sooloos.Broker.Api.CreditType": CREDIT_CATEGORY,
+}
+
 
 @dataclass
 class DecodedField:
@@ -190,7 +229,11 @@ def _read_field_value(data: bytes, pos: int, type_tag: int) -> tuple[Any, int]:
     elif type_tag == BOOL_TAG:
         return bool(data[pos]), 1
 
-    elif type_tag in (0x00, 0x09):  # int, enum
+    elif type_tag == 0x09:  # enum — resolve to name if possible
+        val, c = decode_be(data, pos)
+        return val, c
+
+    elif type_tag == 0x00:  # int
         val, c = decode_be(data, pos)
         return val, c
 
@@ -301,17 +344,24 @@ def _read_field_value(data: bytes, pos: int, type_tag: int) -> tuple[Any, int]:
 
 
 def _decode_sooid(data: bytes) -> str:
-    """Decode a sooid to a human-readable string."""
+    """Decode a sooid to a human-readable string.
+
+    Sooid (Sooloos Object ID) prefixes map to external metadata services
+    and internal identifiers per Roon's metadata model.
+    """
     PREFIXES = {
-        b'\xbf\x00': 'rovi:',
-        b'\x79\x00': 'allmusic-work:',
-        b'\x7a\x00': 'allmusic-artist:',
-        b'\xae\x01': 'broker-guid:',
-        b'\x5e\x01': 'roon-entity:',
-        b'\xa7\x00': 'tidal:',
-        b'\xc9\x00': 'qobuz:',
-        b'\xce\x00': 'roon-hash:',
-        b'\x3f\x01': 'nav-context:',
+        # External metadata services
+        b'\xbf\x00': 'rovi:',             # Rovi performer ID (digits)
+        b'\x79\x00': 'allmusic-work:',    # AllMusic work ID (MW*)
+        b'\x7a\x00': 'allmusic-artist:',  # AllMusic artist ID (MN*)
+        b'\xa7\x00': 'tidal:',            # Tidal artist/album/track ID
+        b'\xc9\x00': 'qobuz:',            # Qobuz artist/album/track ID
+        b'\xcb\x00': 'kkbox:',            # KKBox artist/album/track ID
+        # Internal identifiers
+        b'\xae\x01': 'broker-guid:',      # Binary album/track GUID
+        b'\x5e\x01': 'roon-entity:',      # Roon cloud entity ID
+        b'\xce\x00': 'roon-hash:',        # Roon content hash
+        b'\x3f\x01': 'nav-context:',      # Navigation context (16-byte GUID)
     }
     if len(data) >= 2:
         prefix = data[:2]
@@ -371,6 +421,11 @@ def decode_object_fields(data: bytes, pos: int, end: int,
         try:
             if type_tag is not None:
                 value, consumed = _read_field_value(data, pos, type_tag)
+                # Resolve enum values to human-readable names
+                if type_tag == 0x09 and isinstance(value, int):
+                    enum_def = _ENUM_DEFS.get(ftype)
+                    if enum_def and value in enum_def:
+                        value = enum_def[value]
                 fields.append(DecodedField(
                     tag=tag, field_name=fname, field_type=ftype, value=value,
                 ))
@@ -409,9 +464,34 @@ def _guess_field_value(data: bytes, pos: int) -> tuple[Any, int]:
     return val, c
 
 
-# Type IDs for known proactive data types
-PERFORMER_LITE_TYPE_ID = 10499
-ALBUM_LITE_TYPE_ID = 8963
+# ---------------------------------------------------------------------------
+# Type IDs for Roon's metadata entity types.
+# Each entity has a Lite variant (streamed via proactive data) and a Full
+# variant (returned by RPC calls with additional relationships/content).
+# Naming follows Roon's public metadata model documentation.
+# ---------------------------------------------------------------------------
+
+# Core metadata entities — Lite (proactive push data)
+PERFORMER_LITE_TYPE_ID = 10499   # Artist/Composer/Conductor/Producer
+ALBUM_LITE_TYPE_ID = 8963        # Album (with 60 fields)
+TRACK_LITE_TYPE_ID = 9987        # Track (with 56 fields)
+WORK_LITE_TYPE_ID = 10115        # Composition/Work (with 28 fields)
+PERFORMANCE_LITE_TYPE_ID = 10243 # Performance: links Composition → Tracks
+GENRE_LITE_TYPE_ID = 12419       # Genre (hierarchical, 7 fields)
+
+# Core metadata entities — Full (RPC responses)
+PERFORMER_TYPE_ID = 11267        # Full Performer (89 fields: bios, relationships)
+ALBUM_TYPE_ID = 10119            # Full Album (92 fields: credits, review, tracks)
+TRACK_TYPE_ID = 11139            # Full Track (64 fields)
+WORK_TYPE_ID = 10755             # Full Work (35 fields: parts, images)
+PERFORMANCE_TYPE_ID = 10371      # Full Performance (16 fields)
+
+# Supporting types
+CREDIT_TYPE_ID = 513             # Credit: Performer + Role + Category
+IMAGE_TYPE_ID = 6530             # Image (URL, dimensions)
+LYRICS_TYPE_ID = 9535            # Lyrics (text, LRC, author, publisher)
+
+# Internal protocol types
 PERSISTENT_PERFORMER_ID_TYPE_ID = 63
 
 
